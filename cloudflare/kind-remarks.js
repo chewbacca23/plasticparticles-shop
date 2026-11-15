@@ -1,9 +1,10 @@
 /**
- * Kind words on every public page.
- * GET  /api/remarks?path=/stories/...
+ * Kind words on every public page, collected in one site-wide box.
+ * GET  /api/remarks?path=/stories/...   (path is ignored for the list)
  * POST /api/remarks  { path, name?, message, website? }
  *
- * Stored in STATS KV. Automatic positive check before save — no approve queue.
+ * Stored in STATS KV under remarks:all. Older per-page lists are folded in
+ * on read. Automatic positive check before save — no approve queue.
  */
 
 export const MAX_NAME = 40;
@@ -203,8 +204,62 @@ function clientKey(request) {
   return `remarks:rate:${ip}:${cf.colo || 'xx'}`;
 }
 
-function listKey(path) {
-  return `remarks:path:${path}`;
+const ALL_KEY = 'remarks:all';
+const PATH_PREFIX = 'remarks:path:';
+
+/**
+ * @param {unknown} raw
+ */
+function parseRemarkList(raw) {
+  try {
+    const list = raw ? JSON.parse(String(raw)) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * @param {any} item
+ * @param {string} [fallbackPath]
+ */
+function publicRemark(item, fallbackPath = '') {
+  if (!item || typeof item.message !== 'string') return null;
+  const path = normalizeRemarkPath(item.path || fallbackPath) || '';
+  return {
+    id: String(item.id || ''),
+    name: String(item.name || '').slice(0, MAX_NAME),
+    message: String(item.message || '').slice(0, MAX_MESSAGE),
+    at: String(item.at || ''),
+    path,
+  };
+}
+
+/**
+ * @param {ReturnType<typeof publicRemark>} a
+ * @param {ReturnType<typeof publicRemark>} b
+ */
+function sameRemark(a, b) {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  return a.message === b.message && a.at === b.at && a.path === b.path;
+}
+
+/**
+ * @param {any} kv
+ */
+async function pathListKeys(kv) {
+  if (!kv || typeof kv.list !== 'function') return [];
+  const names = [];
+  let cursor;
+  do {
+    const page = await kv.list({ prefix: PATH_PREFIX, cursor });
+    for (const key of page?.keys || []) {
+      if (key && typeof key.name === 'string') names.push(key.name);
+    }
+    cursor = page && page.list_complete === false ? page.cursor : undefined;
+  } while (cursor);
+  return names;
 }
 
 /**
@@ -231,27 +286,37 @@ async function underRateLimit(env, key) {
 }
 
 /**
+ * One box for the whole site. Older per-page lists are folded in once.
  * @param {any} env
- * @param {string} path
  */
-export async function readRemarks(env, path) {
+export async function readRemarks(env) {
   const kv = env?.STATS;
-  if (!kv || typeof kv.get !== 'function') return [];
+  if (!kv || typeof kv.get !== 'function') return { remarks: [], count: 0 };
   try {
-    const raw = await kv.get(listKey(path));
-    const list = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((item) => item && typeof item.message === 'string')
-      .slice(0, LIST_LIMIT)
-      .map((item) => ({
-        id: String(item.id || ''),
-        name: String(item.name || '').slice(0, MAX_NAME),
-        message: String(item.message || '').slice(0, MAX_MESSAGE),
-        at: String(item.at || ''),
-      }));
+    /** @type {NonNullable<ReturnType<typeof publicRemark>>[]} */
+    const all = parseRemarkList(await kv.get(ALL_KEY))
+      .map((item) => publicRemark(item))
+      .filter(Boolean);
+    let folded = false;
+    for (const key of await pathListKeys(kv)) {
+      const path = key.slice(PATH_PREFIX.length);
+      for (const item of parseRemarkList(await kv.get(key))) {
+        const remark = publicRemark(item, path);
+        if (!remark) continue;
+        if (!remark.id) remark.id = `fold${all.length}${remark.at}`;
+        if (all.some((have) => sameRemark(have, remark))) continue;
+        all.push(remark);
+        folded = true;
+      }
+    }
+    all.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const stored = all.slice(0, STORE_LIMIT);
+    if (folded && typeof kv.put === 'function') {
+      await kv.put(ALL_KEY, JSON.stringify(stored));
+    }
+    return { remarks: stored.slice(0, LIST_LIMIT), count: stored.length };
   } catch {
-    return [];
+    return { remarks: [], count: 0 };
   }
 }
 
@@ -268,22 +333,25 @@ export async function saveRemark(env, path, fields) {
     err.code = 'E_REMARKS_KV';
     throw err;
   }
+  const { remarks: existing } = await readRemarks(env);
   const entry = {
     id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
     name: fields.name,
     message: fields.message,
     at: new Date().toISOString(),
+    path,
   };
   let list = [];
   try {
-    const raw = await kv.get(listKey(path));
-    list = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(list)) list = [];
+    list = parseRemarkList(await kv.get(ALL_KEY))
+      .map((item) => publicRemark(item))
+      .filter(Boolean);
   } catch {
     list = [];
   }
-  list = [entry, ...list].slice(0, STORE_LIMIT);
-  await kv.put(listKey(path), JSON.stringify(list));
+  if (!list.length && existing.length) list = existing;
+  list = [entry, ...list.filter((item) => !sameRemark(item, entry))].slice(0, STORE_LIMIT);
+  await kv.put(ALL_KEY, JSON.stringify(list));
   return entry;
 }
 
@@ -295,8 +363,11 @@ export function kindRemarksStripHtml() {
 <section class="kind-remarks" data-kind-remarks aria-label="Kind words">
   <div class="site-shell kind-inner">
     <div class="kind-panel" data-kind-panel>
-      <h2 class="kind-title">Kind words</h2>
-      <p class="kind-lead">This is a positive site. Leave a short, kind remark for this page.</p>
+      <div class="kind-head">
+        <h2 class="kind-title">Kind words</h2>
+        <p class="kind-count" data-kind-count>0 kind words</p>
+      </div>
+      <p class="kind-lead">This is a positive site. Every kind word lands in this one box.</p>
       <ul class="kind-list" data-kind-list hidden></ul>
       <p class="kind-empty" data-kind-empty>No kind words here yet. Be the first.</p>
       <p class="kind-status" data-kind-status hidden></p>
@@ -347,11 +418,13 @@ export function kindRemarksStyles() {
 .kind-inner{display:grid;gap:.85rem;align-items:stretch}
 @media (min-width:720px){.kind-inner{grid-template-columns:1fr 1fr;gap:1rem}}
 .kind-panel,.kind-member{display:grid;gap:.5rem;align-content:start;min-width:0;padding:.85rem .95rem .95rem;border:1px solid rgba(215,224,232,.14);border-radius:.35rem;background:rgba(8,12,17,.42);box-sizing:border-box}
+.kind-head{display:flex;align-items:baseline;justify-content:space-between;gap:.75rem}
 .kind-title{margin:0;font-family:var(--font-display),'Sofia Sans Extra Condensed','Arial Narrow',sans-serif;font-size:.98rem;color:var(--paper,#eef3f7);font-weight:400}
+.kind-count{margin:0;color:var(--paper,#eef3f7);font-family:var(--font-display),'Sofia Sans Extra Condensed','Arial Narrow',sans-serif;font-size:.98rem;letter-spacing:.01em;white-space:nowrap}
 .kind-lead,.kind-empty,.kind-status{margin:0;color:rgba(215,224,232,.58);font-size:.8rem;line-height:1.4}
 .kind-list{list-style:none;margin:0;padding:0;display:grid;gap:.4rem;align-content:start}
 .kind-list li{margin:0;padding:0;color:rgba(238,243,247,.82);font-size:.82rem;line-height:1.4}
-.kind-list .who{display:inline;margin-left:.35rem;color:rgba(215,224,232,.45);font-size:.74rem}
+.kind-list .who,.kind-list .where{display:inline;margin-left:.35rem;color:rgba(215,224,232,.45);font-size:.74rem}
 .kind-form{display:grid;gap:.4rem;margin-top:.15rem}
 .kind-form label{display:grid;gap:.2rem;color:rgba(215,224,232,.68);font-size:.74rem}
 .kind-form em{font-style:normal;opacity:.7}
@@ -375,8 +448,16 @@ export function kindRemarksClientScript() {
   if (path.length > 1 && path.charAt(path.length - 1) === '/') path = path.slice(0, -1);
   var list = root.querySelector('[data-kind-list]');
   var empty = root.querySelector('[data-kind-empty]');
+  var count = root.querySelector('[data-kind-count]');
   var status = root.querySelector('[data-kind-status]');
   var form = root.querySelector('[data-kind-form]');
+
+  function pageName(value) {
+    if (!value || value === '/' || value === '/home') return 'Home';
+    var bit = String(value).replace(/^\\//, '').split('/')[0];
+    if (!bit) return 'Home';
+    return bit.charAt(0).toUpperCase() + bit.slice(1);
+  }
 
   function showStatus(text, tone) {
     if (!status) return;
@@ -393,7 +474,9 @@ export function kindRemarksClientScript() {
       .replace(/"/g, '&quot;');
   }
 
-  function paint(items) {
+  function paint(items, total) {
+    var n = typeof total === 'number' ? total : (items && items.length) || 0;
+    if (count) count.textContent = n === 1 ? '1 kind word' : n + ' kind words';
     if (!list || !empty) return;
     list.innerHTML = '';
     if (!items || !items.length) {
@@ -406,15 +489,21 @@ export function kindRemarksClientScript() {
     items.forEach(function (item) {
       var li = document.createElement('li');
       var who = item.name ? '<span class="who">— ' + escapeText(item.name) + '</span>' : '';
-      li.innerHTML = '<span class="said">' + escapeText(item.message) + '</span>' + who;
+      var where = item.path ? '<span class="where">' + escapeText(pageName(item.path)) + '</span>' : '';
+      li.innerHTML = '<span class="said">' + escapeText(item.message) + '</span>' + who + where;
       list.appendChild(li);
     });
   }
 
-  fetch('/api/remarks?path=' + encodeURIComponent(path), { headers: { accept: 'application/json' } })
-    .then(function (res) { return res.json(); })
-    .then(function (data) { paint(data && data.remarks ? data.remarks : []); })
-    .catch(function () {});
+  function loadRemarks() {
+    return fetch('/api/remarks?path=' + encodeURIComponent(path), { headers: { accept: 'application/json' } })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        paint(data && data.remarks ? data.remarks : [], data && typeof data.count === 'number' ? data.count : undefined);
+      });
+  }
+
+  loadRemarks().catch(function () {});
 
   if (form) {
     form.addEventListener('submit', function (event) {
@@ -441,10 +530,8 @@ export function kindRemarksClientScript() {
             return;
           }
           form.reset();
-          showStatus('Thank you. Your kind word is on the page.', 'ok');
-          return fetch('/api/remarks?path=' + encodeURIComponent(path), { headers: { accept: 'application/json' } })
-            .then(function (res) { return res.json(); })
-            .then(function (data) { paint(data && data.remarks ? data.remarks : []); });
+          showStatus('Thank you. Your kind word is in the box.', 'ok');
+          return loadRemarks();
         })
         .catch(function () { showStatus('Could not save that just now.', 'bad'); })
         .finally(function () { if (button) button.disabled = false; });
@@ -530,9 +617,8 @@ export async function handleRemarksRequest(request, env) {
 
   if (request.method === 'GET') {
     const path = normalizeRemarkPath(url.searchParams.get('path') || '/');
-    if (!path) return json({ ok: false, error: 'That page cannot take a remark.' }, 400);
-    const remarks = await readRemarks(env, path);
-    return json({ ok: true, path, remarks });
+    const { remarks, count } = await readRemarks(env);
+    return json({ ok: true, path: path || '/', remarks, count });
   }
 
   if (request.method !== 'POST') {
