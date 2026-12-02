@@ -139,14 +139,20 @@ function ensureBlog(blogDir) {
     if (existsSync(blogDir)) {
       throw new Error(`refusing to clone into a non-empty folder: ${blogDir}`);
     }
-    execFileSync(GIT, ['clone', '--depth', '1', '--branch', 'main', BLOG_URL, blogDir], {
+    execFileSync(GIT, ['clone', '--branch', 'main', '--single-branch', BLOG_URL, blogDir], {
       stdio: 'inherit',
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
     });
   }
   assertSafeBlog(blogDir);
   ensureIdentity(blogDir);
-  git(['fetch', '--depth', '1', 'origin', 'main'], blogDir);
+  // A depth-1 fetch makes the new tip a root with no parent, so git cannot
+  // fast-forward onto later CMS saves. Keep the full main history.
+  if (existsSync(path.join(blogDir, '.git', 'shallow'))) {
+    git(['fetch', '--unshallow', 'origin'], blogDir);
+  } else {
+    git(['fetch', 'origin', 'main'], blogDir);
+  }
   const head = git(['rev-parse', 'HEAD'], blogDir);
   const upstream = git(['rev-parse', 'origin/main'], blogDir);
   if (head === upstream) return;
@@ -377,13 +383,14 @@ async function moveToPicked(file) {
 function undoPartial(blogDir, slug) {
   const story = path.join(blogDir, 'src/content/stories', `${slug}.md`);
   const photo = path.join(blogDir, 'public/stories', `${slug}.jpeg`);
-  if (existsSync(story)) unlinkSync(story);
-  if (existsSync(photo)) unlinkSync(photo);
   try {
-    git(['checkout', '--', 'src/content/settings/home.json'], blogDir);
+    // HEAD, not the index. A staged home.json would otherwise survive checkout --.
+    git(['checkout', 'HEAD', '--', 'src/content/settings/home.json'], blogDir);
   } catch {
     // no commit yet, or home.json was never tracked
   }
+  if (existsSync(story)) unlinkSync(story);
+  if (existsSync(photo)) unlinkSync(photo);
   try {
     git(['reset', '-q'], blogDir);
   } catch {
