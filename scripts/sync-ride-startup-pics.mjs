@@ -8,6 +8,9 @@
  *
  *   npm run photos:startup-pics
  *   npm run photos:startup-pics -- --check
+ *
+ * TNSS_CONTENT_ROOT points this at another checkout (the live blog clone).
+ * The Desktop drop folder uses scripts/pickup-startup-pics.mjs.
  */
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,7 +23,9 @@ import {
 } from '../cloudflare/fresh-home.js';
 import { parseMarkdownFile } from '../cloudflare/fresh-ride.js';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = process.env.TNSS_CONTENT_ROOT
+  ? path.resolve(process.env.TNSS_CONTENT_ROOT)
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const storiesDir = path.join(root, 'src/content/stories');
 const homePath = path.join(root, 'src/content/settings/home.json');
 const checkOnly = process.argv.includes('--check');

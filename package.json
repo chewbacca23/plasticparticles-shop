@@ -17,6 +17,7 @@
     "photos:enhance": "python3 scripts/enhance-photos.py",
     "photos:enhance:check": "python3 scripts/enhance-photos.py --check",
     "photos:startup-pics": "node scripts/sync-ride-startup-pics.mjs",
+    "photos:pickup-startup": "node scripts/pickup-startup-pics.mjs",
     "cms:dev": "astro dev",
     "astro": "astro"
   },
