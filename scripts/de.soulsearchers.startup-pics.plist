@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>de.soulsearchers.startup-pics</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/Users/henrikkurschner/Library/Application Support/SoulSearchers/startup-pics-runner/scripts/pickup-startup-pics.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/henrikkurschner/Library/Application Support/SoulSearchers/startup-pics-runner</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>120</integer>
+  <key>WatchPaths</key>
+  <array>
+    <string>/Users/henrikkurschner/Desktop/TNSS fresh pics</string>
+  </array>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/henrikkurschner/Library/Logs/soulsearchers-startup-pics.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/henrikkurschner/Library/Logs/soulsearchers-startup-pics.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/henrikkurschner</string>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+</dict>
+</plist>
